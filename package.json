@@ -1,0 +1,60 @@
+{
+  "name": "@dictu/nextjs-redis-sentinel-cache-handler",
+  "version": "0.1.0",
+  "description": "Next.js cache handler backed by ioredis with Redis Sentinel support.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/drupalgovnl/nextjs-redis-sentinel-cache-handler.git"
+  },
+  "homepage": "https://github.com/drupalgovnl/nextjs-redis-sentinel-cache-handler#readme",
+  "bugs": {
+    "url": "https://github.com/drupalgovnl/nextjs-redis-sentinel-cache-handler/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "require": "./dist/index.cjs",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "tsup"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "peerDependencies": {
+    "ioredis": ">=5.0.0",
+    "next": ">=14.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^25.6.0",
+    "ioredis": "^5.10.0",
+    "tsup": "^8.5.1",
+    "typescript": "^5.9.3"
+  },
+  "license": "EUPL-1.2",
+  "keywords": [
+    "nextjs",
+    "cache-handler",
+    "redis",
+    "ioredis",
+    "sentinel",
+    "isr",
+    "rijksoverheid"
+  ]
+}

@@ -1,0 +1,189 @@
+/**
+ * Factory for creating ioredis clients (Sentinel and direct).
+ *
+ * Encapsulates all Redis client construction, configuration parsing,
+ * and event wiring so that consumers only deal with ready-to-use clients.
+ */
+
+import Redis from 'ioredis'
+import type { RedisOptions } from 'ioredis'
+
+import { DEFAULTS } from './constants'
+import { Logger } from './logger'
+
+interface SentinelNode {
+  host: string
+  port: number
+}
+
+interface SentinelConfig {
+  sentinels: SentinelNode[]
+  name: string
+  password: string | undefined
+  sentinelPassword: string | undefined
+  role: 'master' | 'slave'
+  failoverDetector: boolean
+  enableOfflineQueue: boolean
+  lazyConnect: boolean
+  retryStrategy: (times: number) => number | null
+}
+
+export class RedisClientFactory {
+  /**
+   * Create a Sentinel-backed client for the given role.
+   * Returns null when no REDIS_SENTINEL_URL is configured.
+   */
+  static createSentinelClient(role: 'master' | 'slave', label: string): Redis | null {
+    const config = RedisClientFactory.buildSentinelConfig(role)
+
+    if (!config) {
+      return null
+    }
+
+    try {
+      const client = new Redis({
+        sentinels: config.sentinels,
+        name: config.name,
+        password: config.password,
+        sentinelPassword: config.sentinelPassword,
+        role: config.role,
+        failoverDetector: config.failoverDetector,
+        enableOfflineQueue: config.enableOfflineQueue,
+        lazyConnect: config.lazyConnect,
+        retryStrategy: config.retryStrategy,
+        connectTimeout: 10000,
+        commandTimeout: 5000,
+        maxRetriesPerRequest: 3,
+      } as RedisOptions)
+
+      RedisClientFactory.attachEventHandlers(client, label)
+      return client
+    } catch (error) {
+      Logger.getInstance().error(`[Redis] Failed to create ${label}:`, error)
+      return null
+    }
+  }
+
+  /**
+   * Create a direct (non-Sentinel) Redis client.
+   * Returns null when no REDIS_URL is configured.
+   */
+  static createDirectClient(label: string): Redis | null {
+    const redisUrl = process.env.REDIS_URL
+
+    if (!redisUrl) {
+      return null
+    }
+
+    try {
+      const client = new Redis(redisUrl, {
+        password: process.env.REDIS_PASSWORD || undefined,
+        connectTimeout: 10000,
+        commandTimeout: 5000,
+        maxRetriesPerRequest: 3,
+        retryStrategy: (times: number) => {
+          if (times > DEFAULTS.MAX_RETRIES) {
+            return null
+          }
+          return Math.min(times * 100, DEFAULTS.MAX_RETRY_DELAY_MS)
+        },
+      })
+
+      RedisClientFactory.attachEventHandlers(client, `${label} (direct)`)
+      return client
+    } catch (error) {
+      Logger.getInstance().error(`[Redis] Failed to create direct ${label}:`, error)
+      return null
+    }
+  }
+
+  /** Parse comma-separated Sentinel URLs into an array of { host, port } nodes. */
+  static parseSentinelUrls(sentinelUrl: string): SentinelNode[] {
+    const logger = Logger.getInstance()
+
+    return sentinelUrl
+      .split(',')
+      .map((u) => u.trim())
+      .reduce<SentinelNode[]>((nodes, urlStr) => {
+        try {
+          const url = new URL(urlStr)
+          nodes.push({
+            host: url.hostname,
+            port: parseInt(url.port) || DEFAULTS.SENTINEL_PORT,
+          })
+        } catch (error) {
+          logger.error('[Redis] Failed to parse Sentinel URL:', error)
+        }
+        return nodes
+      }, [])
+  }
+
+  /**
+   * Build an ioredis Sentinel configuration object.
+   * Returns null when REDIS_SENTINEL_URL is not set or no valid URLs are found.
+   */
+  static buildSentinelConfig(role: 'master' | 'slave'): SentinelConfig | null {
+    const sentinelUrl = process.env.REDIS_SENTINEL_URL
+
+    if (!sentinelUrl) {
+      return null
+    }
+
+    const sentinels = RedisClientFactory.parseSentinelUrls(sentinelUrl)
+
+    if (sentinels.length === 0) {
+      Logger.getInstance().error('[Redis] No valid Sentinel URLs found')
+      return null
+    }
+
+    const password = process.env.REDIS_PASSWORD
+
+    return {
+      sentinels,
+      name: process.env.REDIS_SENTINEL_MASTER_NAME || DEFAULTS.MASTER_NAME,
+      password,
+      sentinelPassword: password,
+      role,
+      failoverDetector: true,
+      enableOfflineQueue: true,
+      lazyConnect: false,
+      retryStrategy: (times: number) => {
+        const logger = Logger.getInstance()
+        if (times > DEFAULTS.MAX_RETRIES) {
+          logger.log('[Redis] Max retry attempts reached, giving up')
+          return null
+        }
+        const delay = Math.min(times * 100, DEFAULTS.MAX_RETRY_DELAY_MS)
+        logger.log(`[Redis] Retrying connection in ${delay}ms (attempt ${times})`)
+        return delay
+      },
+    }
+  }
+
+  /**
+   * Attach common event handlers to a Redis client.
+   * Only logs state transitions (not every event) to keep output clean.
+   */
+  private static attachEventHandlers(client: Redis, label: string): void {
+    const logger = Logger.getInstance()
+    let isReady = false
+
+    client.on('ready', () => {
+      if (!isReady) {
+        logger.log(`[Redis] ${label} ready`)
+        isReady = true
+      }
+    })
+
+    client.on('error', (error: Error & { code?: string }) => {
+      // Only log critical errors, not connection retry noise.
+      if (error.code !== 'ECONNREFUSED' && error.code !== 'ETIMEDOUT') {
+        logger.error(`[Redis] ${label} error:`, error.message)
+      }
+    })
+
+    client.on('+switch-master', (newMaster: unknown) => {
+      logger.log(`[Redis] ${label} failover to:`, newMaster)
+    })
+  }
+}

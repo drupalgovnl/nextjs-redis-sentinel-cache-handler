@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.next/
+
+.DS_Store
+.idea/
+.vscode/
+
+.env
+.env.local
+.env.*.local
+
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
