@@ -40,6 +40,7 @@ REDIS_SENTINEL_MASTER_NAME=myprimary
 REDIS_PASSWORD=your-password
 REDIS_CACHE_PREFIX=cache:
 REDIS_CACHE_DEBUG_LEVEL=0
+REDIS_ENABLE_AUTOPIPELINING=0
 ```
 
 ### Direct Redis mode
@@ -53,14 +54,15 @@ REDIS_CACHE_DEBUG_LEVEL=0
 
 ## Environment variables
 
-| Variable | Required | Description |
-| --- | --- | --- |
-| `REDIS_SENTINEL_URL` | Sentinel mode | Comma-separated Redis Sentinel URLs. |
-| `REDIS_SENTINEL_MASTER_NAME` | No | Sentinel master name. Defaults to `myprimary`. |
-| `REDIS_URL` | Direct mode | Direct Redis connection URL. |
-| `REDIS_PASSWORD` | No | Password used for Redis and Sentinel. |
-| `REDIS_CACHE_PREFIX` | No | Key prefix. Defaults to `cache:`. |
-| `REDIS_CACHE_DEBUG_LEVEL` | No | `0` = silent, `1` = errors, `2` = warnings, `3` = debug. |
+| Variable                      | Required      | Description                                              |
+| ----------------------------- | ------------- | -------------------------------------------------------- |
+| `REDIS_SENTINEL_URL`          | Sentinel mode | Comma-separated Redis Sentinel URLs.                     |
+| `REDIS_SENTINEL_MASTER_NAME`  | No            | Sentinel master name. Defaults to `myprimary`.           |
+| `REDIS_URL`                   | Direct mode   | Direct Redis connection URL.                             |
+| `REDIS_PASSWORD`              | No            | Password used for Redis and Sentinel.                    |
+| `REDIS_CACHE_PREFIX`          | No            | Key prefix. Defaults to `cache:`.                        |
+| `REDIS_CACHE_DEBUG_LEVEL`     | No            | `0` = silent, `1` = errors, `2` = warnings, `3` = debug. |
+| `REDIS_ENABLE_AUTOPIPELINING` | No            | `0` = disabled, `1` = enabled                            |
 
 Use either Sentinel mode or direct mode. If neither `REDIS_SENTINEL_URL` nor `REDIS_URL` is configured, the handler will fall back to the Next.js filesystem cache only.
 
@@ -75,4 +77,3 @@ npm run build
 ## License
 
 EUPL-1.2
-

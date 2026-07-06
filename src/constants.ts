@@ -11,6 +11,7 @@ export const DEFAULTS = {
   DEFAULT_TTL_SECONDS: 86400 * 14,
   TAG_SET_TTL_MULTIPLIER: 2,
   CLIENT_READY_TIMEOUT_MS: 10000,
+  ENABLE_AUTOPIPELINING: false,
 } as const
 
 /** Redis key namespace prefixes. */
