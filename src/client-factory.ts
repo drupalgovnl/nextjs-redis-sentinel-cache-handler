@@ -24,6 +24,7 @@ interface SentinelConfig {
   role: 'master' | 'slave'
   failoverDetector: boolean
   enableOfflineQueue: boolean
+  enableAutoPipelining: boolean
   lazyConnect: boolean
   retryStrategy: (times: number) => number | null
 }
@@ -49,6 +50,7 @@ export class RedisClientFactory {
         role: config.role,
         failoverDetector: config.failoverDetector,
         enableOfflineQueue: config.enableOfflineQueue,
+        enableAutoPipelining: config.enableAutoPipelining,
         lazyConnect: config.lazyConnect,
         retryStrategy: config.retryStrategy,
         connectTimeout: 10000,
@@ -146,6 +148,7 @@ export class RedisClientFactory {
       role,
       failoverDetector: true,
       enableOfflineQueue: true,
+      enableAutoPipelining: process.env.REDIS_ENABLE_AUTOPIPELINING == '1' || DEFAULTS.ENABLE_AUTOPIPELINING,
       lazyConnect: false,
       retryStrategy: (times: number) => {
         const logger = Logger.getInstance()

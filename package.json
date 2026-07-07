@@ -32,6 +32,8 @@
     "build": "tsup",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "prepublishOnly": "tsup"
   },
   "engines": {
@@ -44,6 +46,7 @@
   "devDependencies": {
     "@types/node": "^25.6.0",
     "ioredis": "^5.10.0",
+    "prettier": "^3.4.2",
     "tsup": "^8.5.1",
     "typescript": "^5.9.3"
   },

@@ -17,6 +17,7 @@
  *   General:
  *     REDIS_CACHE_PREFIX          - key namespace (default: "cache:").
  *     REDIS_CACHE_DEBUG_LEVEL     - 0=silent, 1=errors, 2=+warnings, 3=+debug.
+ *     REDIS_ENABLE_AUTOPIPELINING - 0=disabled, 1=enabled
  *
  * Usage:
  *   // next.config.js
