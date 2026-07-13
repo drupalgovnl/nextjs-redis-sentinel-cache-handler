@@ -39,6 +39,9 @@
   "engines": {
     "node": ">=18"
   },
+  "dependencies": {
+    "lru-cache": "^11.0.0"
+  },
   "peerDependencies": {
     "ioredis": ">=5.0.0",
     "next": ">=14.0.0"

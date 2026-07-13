@@ -13,12 +13,8 @@ import { Logger } from './logger'
 import { CacheSerializer } from './serializer'
 import { RedisClientManager } from './client-manager'
 import type { CacheState } from './client-manager'
-
-interface CacheEntry {
-  lastModified: number
-  value: unknown
-  tags: string[]
-}
+import { LruCacheManager } from './lru-manager'
+import type { CacheEntry } from './lru-manager'
 
 interface CacheContext {
   tags?: string[]
@@ -44,6 +40,7 @@ interface FallbackHandler {
 export class IoRedisCacheHandler {
   private readonly logger: Logger
   private readonly clientManager: RedisClientManager
+  private readonly lruManager: LruCacheManager
   private readonly keyPrefix: string
   private readonly state: CacheState
   private fallbackHandler: FallbackHandler | null = null
@@ -51,6 +48,7 @@ export class IoRedisCacheHandler {
   constructor(ctx: unknown) {
     this.logger = Logger.getInstance()
     this.clientManager = RedisClientManager.getInstance()
+    this.lruManager = LruCacheManager.getInstance()
     this.keyPrefix = process.env.REDIS_CACHE_PREFIX || DEFAULTS.KEY_PREFIX
     this.state = this.clientManager.getCacheState()
 
@@ -239,12 +237,31 @@ export class IoRedisCacheHandler {
   // ---------------------------------------------------------------------------
 
   async get(cacheKey: string, ctx?: CacheContext): Promise<{ lastModified: number; value: unknown } | null> {
+    const redisKey = this.keyPrefix + cacheKey
+
+    // In-memory tier: serve hot entries without a Redis read or JSON.parse.
+    const cached = this.lruManager.get(redisKey)
+    if (cached) {
+      // A memory hit still honors tag revalidation (cheap tag-time reads) so a
+      // revalidateTag on another instance is respected. If stale, evict locally
+      // and fall through so the Redis path also unlinks the shared key.
+      if (cached.tags && cached.tags.length > 0 && (await this.checkTagsRevalidated(cached.tags, cached.lastModified))) {
+        this.lruManager.delete(redisKey)
+        this.logger.log(`[Cache] GET key="${cacheKey}" - MEMORY STALE (tags=[${cached.tags.join(', ')}])`)
+      } else {
+        this.logger.log(`[Cache] GET key="${cacheKey}" - HIT (memory)`)
+        return {
+          lastModified: cached.lastModified,
+          value: cached.value,
+        }
+      }
+    }
+
     if (this.shouldUseRedis()) {
       const client = this.getReadClient()
 
       if (client) {
         try {
-          const redisKey = this.keyPrefix + cacheKey
           const serialized = await client.get(redisKey)
 
           if (!serialized) {
@@ -282,6 +299,9 @@ export class IoRedisCacheHandler {
           this.recordSuccess()
           this.logger.log(`[Cache] GET key="${cacheKey}" - HIT via ${client.options.role || 'master'}`)
 
+          // Populate the in-memory tier so subsequent reads skip Redis + parse.
+          this.lruManager.set(redisKey, entry, Buffer.byteLength(serialized))
+
           return {
             lastModified: entry.lastModified,
             value: entry.value,
@@ -302,6 +322,8 @@ export class IoRedisCacheHandler {
   async set(cacheKey: string, data: CacheData | null, ctx?: CacheContext): Promise<void> {
     // Null data → delete.
     if (data === null) {
+      this.lruManager.delete(this.keyPrefix + cacheKey)
+
       if (this.shouldUseRedis()) {
         const client = this.getWriteClient()
         if (client) {
@@ -360,6 +382,9 @@ export class IoRedisCacheHandler {
           await pipeline.exec()
           this.logger.log(`[Cache] SET key="${cacheKey}" ttl=${ttl}s tags=[${tags.join(', ')}] via master`)
           this.recordSuccess()
+
+          // Mirror the write into the in-memory tier.
+          this.lruManager.set(redisKey, entry, Buffer.byteLength(serialized))
           return
         } catch (error) {
           this.recordError('set()', error)
@@ -380,6 +405,10 @@ export class IoRedisCacheHandler {
     if (tagArray.length === 0) {
       return
     }
+
+    // Drop this instance's in-memory copies immediately. Copies on other
+    // instances expire via the short LRU TTL / their own tag-freshness checks.
+    this.lruManager.evictByTags(tagArray)
 
     if (this.shouldUseRedis()) {
       const client = this.getWriteClient()
