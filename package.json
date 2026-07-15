@@ -1,14 +1,14 @@
 {
-  "name": "@dictu/nextjs-redis-sentinel-cache-handler",
-  "version": "0.1.1",
+  "name": "@appelboomhd/nextjs-redis-sentinel-cache-handler",
+  "version": "0.1.2",
   "description": "Next.js cache handler backed by ioredis with Redis Sentinel support.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/drupalgovnl/nextjs-redis-sentinel-cache-handler.git"
+    "url": "git+https://github.com/appelboomhd/nextjs-redis-sentinel-cache-handler.git"
   },
-  "homepage": "https://github.com/drupalgovnl/nextjs-redis-sentinel-cache-handler#readme",
+  "homepage": "https://github.com/appelboomhd/nextjs-redis-sentinel-cache-handler#readme",
   "bugs": {
-    "url": "https://github.com/drupalgovnl/nextjs-redis-sentinel-cache-handler/issues"
+    "url": "https://github.com/appelboomhd/nextjs-redis-sentinel-cache-handler/issues"
   },
   "type": "module",
   "exports": {

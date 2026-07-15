@@ -1,4 +1,4 @@
-# `@dictu/nextjs-redis-sentinel-cache-handler`
+# `@appelboomhd/nextjs-redis-sentinel-cache-handler`
 
 Next.js cache handler backed by `ioredis`, with support for Redis Sentinel, direct Redis connections, tag revalidation, replica reads, and a filesystem fallback when Redis is unavailable.
 
@@ -13,7 +13,7 @@ Next.js cache handler backed by `ioredis`, with support for Redis Sentinel, dire
 ## Install
 
 ```bash
-npm install @dictu/nextjs-redis-sentinel-cache-handler ioredis
+npm install @appelboomhd/nextjs-redis-sentinel-cache-handler ioredis
 ```
 
 `next` is a peer dependency and is expected to already be present in your Next.js app.
@@ -25,7 +25,7 @@ Configure your Next.js app to use the package as its cache handler:
 ```js
 // next.config.js
 module.exports = {
-  cacheHandler: require.resolve('@dictu/nextjs-redis-sentinel-cache-handler'),
+  cacheHandler: require.resolve('@appelboomhd/nextjs-redis-sentinel-cache-handler'),
   cacheMaxMemorySize: 0,
 }
 ```

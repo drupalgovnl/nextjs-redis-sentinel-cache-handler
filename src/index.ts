@@ -1,5 +1,5 @@
 /**
- * @rijksoverheid/nextjs-ioredis-cache-handler
+ * @appelboomhd/nextjs-redis-sentinel-cache-handler
  *
  * Production-grade Next.js cache handler backed by ioredis with Redis Sentinel support.
  *
@@ -23,7 +23,7 @@
  * Usage:
  *   // next.config.js
  *   module.exports = {
- *     cacheHandler: require.resolve('@rijksoverheid/nextjs-ioredis-cache-handler'),
+ *     cacheHandler: require.resolve('@appelboomhd/nextjs-redis-sentinel-cache-handler'),
  *     cacheMaxMemorySize: 0,
  *   }
  */
