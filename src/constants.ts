@@ -3,6 +3,7 @@ export const DEFAULTS = {
   SENTINEL_PORT: 26379,
   REDIS_PORT: 6379,
   MASTER_NAME: 'myprimary',
+  DB: 0,
   KEY_PREFIX: 'cache:',
   ERROR_THRESHOLD: 5,
   COOLDOWN_MS: 30000,

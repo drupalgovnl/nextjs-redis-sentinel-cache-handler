@@ -38,6 +38,7 @@ module.exports = {
 REDIS_SENTINEL_URL=redis://sentinel-1:26379,redis://sentinel-2:26379,redis://sentinel-3:26379
 REDIS_SENTINEL_MASTER_NAME=myprimary
 REDIS_PASSWORD=your-password
+REDIS_DB=0
 REDIS_CACHE_PREFIX=cache:
 REDIS_CACHE_DEBUG_LEVEL=0
 REDIS_ENABLE_AUTOPIPELINING=0
@@ -48,6 +49,7 @@ REDIS_ENABLE_AUTOPIPELINING=0
 ```bash
 REDIS_URL=redis://redis-host:6379
 REDIS_PASSWORD=your-password
+REDIS_DB=0
 REDIS_CACHE_PREFIX=cache:
 REDIS_CACHE_DEBUG_LEVEL=0
 ```
@@ -60,9 +62,12 @@ REDIS_CACHE_DEBUG_LEVEL=0
 | `REDIS_SENTINEL_MASTER_NAME`  | No            | Sentinel master name. Defaults to `myprimary`.           |
 | `REDIS_URL`                   | Direct mode   | Direct Redis connection URL.                             |
 | `REDIS_PASSWORD`              | No            | Password used for Redis and Sentinel.                    |
+| `REDIS_DB`                    | No            | Database index. Defaults to `0`.                         |
 | `REDIS_CACHE_PREFIX`          | No            | Key prefix. Defaults to `cache:`.                        |
 | `REDIS_CACHE_DEBUG_LEVEL`     | No            | `0` = silent, `1` = errors, `2` = warnings, `3` = debug. |
 | `REDIS_ENABLE_AUTOPIPELINING` | No            | `0` = disabled, `1` = enabled                            |
+
+`REDIS_DB` selects the Redis logical database for both modes. In direct mode a database in the `REDIS_URL` path (`redis://redis-host:6379/2`) wins over it, so use one or the other.
 
 Use either Sentinel mode or direct mode. If neither `REDIS_SENTINEL_URL` nor `REDIS_URL` is configured, the handler will fall back to the Next.js filesystem cache only.
 

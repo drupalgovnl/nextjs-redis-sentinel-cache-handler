@@ -21,6 +21,7 @@ interface SentinelConfig {
   name: string
   password: string | undefined
   sentinelPassword: string | undefined
+  db: number
   role: 'master' | 'slave'
   failoverDetector: boolean
   enableOfflineQueue: boolean
@@ -47,6 +48,7 @@ export class RedisClientFactory {
         name: config.name,
         password: config.password,
         sentinelPassword: config.sentinelPassword,
+        db: config.db,
         role: config.role,
         failoverDetector: config.failoverDetector,
         enableOfflineQueue: config.enableOfflineQueue,
@@ -77,9 +79,15 @@ export class RedisClientFactory {
       return null
     }
 
+    // ioredis lets values parsed from the URL win over explicit options, so a db
+    // in the REDIS_URL path takes precedence and REDIS_DB applies to URLs that
+    // do not name one.
+    const db = RedisClientFactory.parseDbIndex(process.env.REDIS_DB)
+
     try {
       const client = new Redis(redisUrl, {
         password: process.env.REDIS_PASSWORD || undefined,
+        db,
         connectTimeout: 10000,
         commandTimeout: 5000,
         maxRetriesPerRequest: 3,
@@ -97,6 +105,25 @@ export class RedisClientFactory {
       Logger.getInstance().error(`[Redis] Failed to create direct ${label}:`, error)
       return null
     }
+  }
+
+  /**
+   * Parse a database index from an environment value.
+   * Returns undefined when unset or not a non-negative integer.
+   */
+  static parseDbIndex(value: string | undefined): number | undefined {
+    if (value === undefined || value.trim() === '') {
+      return undefined
+    }
+
+    const db = Number(value)
+
+    if (!Number.isInteger(db) || db < 0) {
+      Logger.getInstance().warn(`[Redis] Ignoring invalid REDIS_DB value: ${value}`)
+      return undefined
+    }
+
+    return db
   }
 
   /** Parse comma-separated Sentinel URLs into an array of { host, port } nodes. */
@@ -145,6 +172,7 @@ export class RedisClientFactory {
       name: process.env.REDIS_SENTINEL_MASTER_NAME || DEFAULTS.MASTER_NAME,
       password,
       sentinelPassword: password,
+      db: RedisClientFactory.parseDbIndex(process.env.REDIS_DB) ?? DEFAULTS.DB,
       role,
       failoverDetector: true,
       enableOfflineQueue: true,
