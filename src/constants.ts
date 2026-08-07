@@ -1,4 +1,6 @@
 /** Default configuration values. */
+export const REDIS_CACHE_PREFIX = 'REDIS_CACHE_PREFIX'
+
 export const DEFAULTS = {
   SENTINEL_PORT: 26379,
   REDIS_PORT: 6379,
