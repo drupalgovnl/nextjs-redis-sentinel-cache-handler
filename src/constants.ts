@@ -12,6 +12,10 @@ export const DEFAULTS = {
   TAG_SET_TTL_MULTIPLIER: 2,
   CLIENT_READY_TIMEOUT_MS: 10000,
   ENABLE_AUTOPIPELINING: false,
+  LRU_ENABLED: true,
+  LRU_MAX_ENTRIES: 1000,
+  LRU_MAX_BYTES: 50 * 1024 * 1024,
+  LRU_TTL_MS: 5000,
 } as const
 
 /** Redis key namespace prefixes. */

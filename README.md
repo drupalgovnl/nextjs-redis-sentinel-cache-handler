@@ -1,6 +1,6 @@
 # `@dictu/nextjs-redis-sentinel-cache-handler`
 
-Next.js cache handler backed by `ioredis`, with support for Redis Sentinel, direct Redis connections, tag revalidation, replica reads, and a filesystem fallback when Redis is unavailable.
+Next.js cache handler backed by `ioredis`, with support for Redis Sentinel, direct Redis connections, tag revalidation, replica reads, an in-memory LRU tier for hot entries, and a filesystem fallback when Redis is unavailable.
 
 ## Features
 
@@ -9,6 +9,7 @@ Next.js cache handler backed by `ioredis`, with support for Redis Sentinel, dire
 - Filesystem fallback when Redis is unavailable
 - Tag-based invalidation via `revalidateTag()`
 - Circuit breaker to avoid repeated failures during Redis outages
+- In-memory LRU tier that serves hot entries without a Redis round-trip
 
 ## Install
 
@@ -62,9 +63,22 @@ REDIS_CACHE_DEBUG_LEVEL=0
 | `REDIS_PASSWORD`              | No            | Password used for Redis and Sentinel.                    |
 | `REDIS_CACHE_PREFIX`          | No            | Key prefix. Defaults to `cache:`.                        |
 | `REDIS_CACHE_DEBUG_LEVEL`     | No            | `0` = silent, `1` = errors, `2` = warnings, `3` = debug. |
-| `REDIS_ENABLE_AUTOPIPELINING` | No            | `0` = disabled, `1` = enabled                            |
+| `REDIS_ENABLE_AUTOPIPELINING` | No            | `1` = enabled. Defaults to disabled.                     |
+| `REDIS_CACHE_LRU_ENABLED`     | No            | `0` = disabled. Defaults to enabled.                     |
+| `REDIS_CACHE_LRU_MAX`         | No            | Max entries in the in-memory tier. Defaults to `1000`.   |
+| `REDIS_CACHE_LRU_MAX_SIZE`    | No            | Approx. memory budget in bytes. Defaults to 50 MB.       |
+| `REDIS_CACHE_LRU_TTL_MS`      | No            | In-memory entry TTL in ms. Defaults to `5000`.           |
 
 Use either Sentinel mode or direct mode. If neither `REDIS_SENTINEL_URL` nor `REDIS_URL` is configured, the handler will fall back to the Next.js filesystem cache only.
+
+## In-memory LRU tier
+
+Setting a custom `cacheHandler` disables Next.js's built-in in-memory ISR cache, so without this tier every request pays a Redis round-trip plus a full JSON deserialization — even for hot pages. The LRU tier restores a process-local fast path: entries are stored already deserialized, so a memory hit skips both the Redis read and the `JSON.parse`.
+
+- Bounded by entry count (`REDIS_CACHE_LRU_MAX`) and an approximate byte budget (`REDIS_CACHE_LRU_MAX_SIZE`).
+- Entries expire after a short TTL (`REDIS_CACHE_LRU_TTL_MS`) so a `revalidateTag()` on another instance cannot keep a stale copy alive for long.
+- Memory hits still honor tag revalidation: stale entries are evicted locally and re-fetched through the Redis path.
+- Disable it entirely with `REDIS_CACHE_LRU_ENABLED=0`.
 
 ## Development
 
