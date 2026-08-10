@@ -50,8 +50,7 @@ function parseIntEnv(value: string | undefined, fallback: number): number {
 }
 
 export class LruCacheManager {
-  private readonly enabled!: boolean
-  private readonly cache!: LRUCache<string, CacheEntry> | null
+  private readonly cache: LRUCache<string, CacheEntry> | null
 
   /** Get or create the shared manager instance. */
   static getInstance(): LruCacheManager {
@@ -61,15 +60,11 @@ export class LruCacheManager {
     return globalThis[GLOBAL_KEY]
   }
 
-  constructor() {
-    // Guard against direct construction when singleton already exists.
-    if (globalThis[GLOBAL_KEY]) {
-      return globalThis[GLOBAL_KEY]
-    }
+  /** Private — construct via getInstance() so the process shares one cache. */
+  private constructor() {
+    const enabled = parseBoolEnv(process.env.REDIS_CACHE_LRU_ENABLED, DEFAULTS.LRU_ENABLED)
 
-    this.enabled = parseBoolEnv(process.env.REDIS_CACHE_LRU_ENABLED, DEFAULTS.LRU_ENABLED)
-
-    if (!this.enabled) {
+    if (!enabled) {
       this.cache = null
       Logger.getInstance().log('[Cache] In-memory LRU tier disabled')
       return
@@ -99,11 +94,26 @@ export class LruCacheManager {
 
   /**
    * Store a deserialized entry.
+   *
+   * The wrapper and its `tags` array are frozen — both are always constructed by
+   * this package, and the handler's tag-freshness check depends on them. `value`
+   * is deliberately left mutable: a shallow freeze would not cover nested payload
+   * fields anyway, deep-freezing every payload is the per-request cost this tier
+   * exists to avoid, and on the write path `value` aliases the object Next.js
+   * passed to set() and still owns. Callers must treat a get() result as read-only.
+   *
    * @param sizeBytes serialized byte length, used for the memory budget.
    */
   set(key: string, entry: CacheEntry, sizeBytes: number): void {
+    // Return before freezing so a disabled tier leaves the caller's entry untouched.
+    if (!this.cache) {
+      return
+    }
+
+    Object.freeze(entry.tags)
+    Object.freeze(entry)
     // `size` must be a positive integer for maxSize accounting.
-    this.cache?.set(key, entry, { size: Math.max(1, sizeBytes) })
+    this.cache.set(key, entry, { size: Math.max(1, sizeBytes) })
   }
 
   /** Evict a single entry (e.g. on delete or invalidation). */
