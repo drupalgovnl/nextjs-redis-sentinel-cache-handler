@@ -13,10 +13,13 @@ export const DEFAULTS = {
   TAG_SET_TTL_MULTIPLIER: 2,
   CLIENT_READY_TIMEOUT_MS: 10000,
   ENABLE_AUTOPIPELINING: false,
+  FS_FALLBACK_ON_MISS: true,
+  BUILD_ID_FILE: 'BUILD_ID',
 } as const
 
 /** Redis key namespace prefixes. */
 export const KEY_PREFIXES = {
   TAGS: 'tags:',
   TAG_TIME: 'tagtime:',
+  BUILD: 'b:',
 } as const

@@ -6,9 +6,13 @@
  * prevents cascading failures when Redis is down.
  */
 
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import type Redis from 'ioredis'
 
 import { DEFAULTS, KEY_PREFIXES } from './constants'
+import { parseBoolEnv, parseIntEnv } from './env'
 import { Logger } from './logger'
 import { CacheSerializer } from './serializer'
 import { RedisClientManager } from './client-manager'
@@ -34,6 +38,12 @@ interface CacheData {
   [key: string]: unknown
 }
 
+/** Shape returned by Next.js's FileSystemCache. */
+interface FilesystemEntry {
+  lastModified?: number
+  value?: unknown
+}
+
 interface FallbackHandler {
   get(cacheKey: string, ctx: unknown): Promise<unknown>
   set(cacheKey: string, data: unknown, ctx: unknown): Promise<void>
@@ -44,15 +54,30 @@ interface FallbackHandler {
 export class IoRedisCacheHandler {
   private readonly logger: Logger
   private readonly clientManager: RedisClientManager
+  /** Environment-scoped prefix, shared by every build (e.g. `rvo_www_prod:`). */
+  private readonly envPrefix: string
+  /** Build-scoped prefix used for entries and tag sets. */
   private readonly keyPrefix: string
+  private readonly buildId: string | null
+  private readonly fsFallbackOnMiss: boolean
   private readonly state: CacheState
   private fallbackHandler: FallbackHandler | null = null
 
   constructor(ctx: unknown) {
     this.logger = Logger.getInstance()
     this.clientManager = RedisClientManager.getInstance()
-    this.keyPrefix = process.env.REDIS_CACHE_PREFIX || DEFAULTS.KEY_PREFIX
     this.state = this.clientManager.getCacheState()
+
+    this.envPrefix = process.env.REDIS_CACHE_PREFIX || DEFAULTS.KEY_PREFIX
+    this.buildId = IoRedisCacheHandler.resolveBuildId(ctx)
+    this.keyPrefix = this.buildId ? `${this.envPrefix}${KEY_PREFIXES.BUILD}${this.buildId}:` : this.envPrefix
+    this.fsFallbackOnMiss = parseBoolEnv(process.env.REDIS_CACHE_FS_FALLBACK_ON_MISS, DEFAULTS.FS_FALLBACK_ON_MISS)
+
+    if (this.buildId) {
+      this.logger.log(`[Cache] Build-scoped keys enabled (buildId="${this.buildId}", prefix="${this.keyPrefix}")`)
+    } else {
+      this.logger.warn(`[Cache] No build ID resolved, keys are not build-scoped (prefix="${this.keyPrefix}")`)
+    }
 
     try {
       // Dynamic require — Next.js internal, not available as ESM.
@@ -61,6 +86,39 @@ export class IoRedisCacheHandler {
       this.fallbackHandler = new FileSystemCache(ctx)
     } catch (error) {
       this.logger.error('[Cache] Failed to initialize filesystem fallback:', error)
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Build identity.
+  // ---------------------------------------------------------------------------
+
+  /** Neutralize characters that would break Redis key structure or glob patterns. */
+  private static sanitizeSegment(value: string): string {
+    return value.replace(/[^A-Za-z0-9._-]/g, '_')
+  }
+
+  /**
+   * Read the running build's ID from `<serverDistDir>/../BUILD_ID`. Next.js does
+   * not pass `buildId` to cache handlers, but does pass `serverDistDir`.
+   * Returns null when it cannot be determined (e.g. `next dev`).
+   */
+  private static resolveBuildId(ctx: unknown): string | null {
+    const fromEnv = process.env.REDIS_CACHE_BUILD_ID?.trim()
+    if (fromEnv) {
+      return IoRedisCacheHandler.sanitizeSegment(fromEnv)
+    }
+
+    const serverDistDir = (ctx as { serverDistDir?: unknown } | undefined)?.serverDistDir
+    if (typeof serverDistDir !== 'string' || serverDistDir.length === 0) {
+      return null
+    }
+
+    try {
+      const buildId = readFileSync(join(serverDistDir, '..', DEFAULTS.BUILD_ID_FILE), 'utf8').trim()
+      return buildId ? IoRedisCacheHandler.sanitizeSegment(buildId) : null
+    } catch {
+      return null
     }
   }
 
@@ -194,7 +252,23 @@ export class IoRedisCacheHandler {
       return Math.floor(revalidate * 2)
     }
 
-    return DEFAULTS.DEFAULT_TTL_SECONDS
+    return IoRedisCacheHandler.defaultTtlSeconds()
+  }
+
+  /**
+   * Baseline TTL for entries without a revalidate value. Superseded build
+   * namespaces expire through this, so it is tunable per environment.
+   */
+  private static defaultTtlSeconds(): number {
+    return parseIntEnv(process.env.REDIS_CACHE_TTL_SECONDS, DEFAULTS.DEFAULT_TTL_SECONDS)
+  }
+
+  /**
+   * Not build-scoped: during a rolling deploy a revalidation issued by the old
+   * build must also invalidate entries held by the new one.
+   */
+  private tagTimeKey(tag: string): string {
+    return this.envPrefix + KEY_PREFIXES.TAG_TIME + tag
   }
 
   /** Return true if any tag has been revalidated after `lastModified`. */
@@ -212,7 +286,7 @@ export class IoRedisCacheHandler {
 
       const pipeline = client.pipeline()
       for (const tag of tags) {
-        pipeline.get(this.keyPrefix + KEY_PREFIXES.TAG_TIME + tag)
+        pipeline.get(this.tagTimeKey(tag))
       }
 
       const results = await pipeline.exec()
@@ -250,7 +324,7 @@ export class IoRedisCacheHandler {
           if (!serialized) {
             this.recordSuccess()
             this.logger.log(`[Cache] GET key="${cacheKey}" - MISS`)
-            return null
+            return this.readFromFilesystem(cacheKey, ctx)
           }
 
           const entry = CacheSerializer.deserialize(serialized) as CacheEntry | null
@@ -299,6 +373,76 @@ export class IoRedisCacheHandler {
     return null
   }
 
+  /**
+   * Serve this build's prerendered output when Redis has no entry. A build-scoped
+   * namespace starts empty after every deploy, and Next.js keeps no filesystem
+   * fallback of its own once a custom cacheHandler is configured.
+   */
+  private async readFromFilesystem(
+    cacheKey: string,
+    ctx: CacheContext | undefined,
+  ): Promise<{ lastModified: number; value: unknown } | null> {
+    if (!this.fsFallbackOnMiss || !this.fallbackHandler) {
+      return null
+    }
+
+    let entry: FilesystemEntry | null = null
+
+    try {
+      entry = (await this.fallbackHandler.get(cacheKey, ctx)) as FilesystemEntry | null
+    } catch (error) {
+      this.logger.error(`[Cache] Filesystem fallback failed for key="${cacheKey}":`, error)
+      return null
+    }
+
+    if (!entry || entry.value === undefined || entry.value === null) {
+      return null
+    }
+
+    const lastModified = typeof entry.lastModified === 'number' ? entry.lastModified : Date.now()
+    const tags = this.extractTags(entry.value as CacheData, ctx)
+
+    // A revalidation unlinks the Redis entry but cannot touch the build output,
+    // so without this the next miss would resurrect the retired HTML.
+    if (tags.length > 0 && (await this.checkTagsRevalidated(tags, lastModified))) {
+      this.logger.log(`[Cache] GET key="${cacheKey}" - FILESYSTEM STALE (tags=[${tags.join(', ')}])`)
+      return null
+    }
+
+    this.logger.log(`[Cache] GET key="${cacheKey}" - HIT (filesystem)`)
+
+    // Not awaited: populating Redis must not add latency to the response.
+    void this.backfill(cacheKey, entry.value, tags, lastModified, ctx)
+
+    return { lastModified, value: entry.value }
+  }
+
+  /** Replay a filesystem entry into Redis, preserving its original timestamp. */
+  private async backfill(
+    cacheKey: string,
+    value: unknown,
+    tags: string[],
+    lastModified: number,
+    ctx: CacheContext | undefined,
+  ): Promise<void> {
+    if (!this.shouldUseRedis()) {
+      return
+    }
+
+    const client = this.getWriteClient()
+    if (!client) {
+      return
+    }
+
+    try {
+      const ttl = this.calculateTTL(value as CacheData, ctx)
+      await this.writeEntry(client, cacheKey, { lastModified, value, tags }, ttl)
+      this.logger.log(`[Cache] BACKFILL key="${cacheKey}" ttl=${ttl}s from filesystem`)
+    } catch (error) {
+      this.logger.error(`[Cache] Backfill failed for key="${cacheKey}":`, error)
+    }
+  }
+
   async set(cacheKey: string, data: CacheData | null, ctx?: CacheContext): Promise<void> {
     // Null data → delete.
     if (data === null) {
@@ -336,9 +480,9 @@ export class IoRedisCacheHandler {
 
       if (client) {
         try {
-          const serialized = CacheSerializer.serialize(entry)
+          const written = await this.writeEntry(client, cacheKey, entry, ttl)
 
-          if (!serialized) {
+          if (!written) {
             this.logger.log(`[Cache] Serialization failed for key="${cacheKey}", using fallback`)
             if (this.fallbackHandler) {
               return this.fallbackHandler.set(cacheKey, data, ctx)
@@ -346,18 +490,6 @@ export class IoRedisCacheHandler {
             return
           }
 
-          const redisKey = this.keyPrefix + cacheKey
-          const pipeline = client.pipeline()
-
-          pipeline.setex(redisKey, ttl, serialized)
-
-          for (const tag of tags) {
-            const tagSetKey = this.keyPrefix + KEY_PREFIXES.TAGS + tag
-            pipeline.sadd(tagSetKey, cacheKey)
-            pipeline.expire(tagSetKey, ttl * DEFAULTS.TAG_SET_TTL_MULTIPLIER)
-          }
-
-          await pipeline.exec()
           this.logger.log(`[Cache] SET key="${cacheKey}" ttl=${ttl}s tags=[${tags.join(', ')}] via master`)
           this.recordSuccess()
           return
@@ -372,6 +504,33 @@ export class IoRedisCacheHandler {
     if (this.fallbackHandler) {
       return this.fallbackHandler.set(cacheKey, data, ctx)
     }
+  }
+
+  /**
+   * Write an entry plus its tag-set memberships. Takes a prebuilt entry so the
+   * back-fill can keep the original `lastModified` instead of resetting it.
+   * @returns false when the payload could not be serialized.
+   */
+  private async writeEntry(client: Redis, cacheKey: string, entry: CacheEntry, ttl: number): Promise<boolean> {
+    const serialized = CacheSerializer.serialize(entry)
+
+    if (!serialized) {
+      return false
+    }
+
+    const redisKey = this.keyPrefix + cacheKey
+    const pipeline = client.pipeline()
+
+    pipeline.setex(redisKey, ttl, serialized)
+
+    for (const tag of entry.tags) {
+      const tagSetKey = this.keyPrefix + KEY_PREFIXES.TAGS + tag
+      pipeline.sadd(tagSetKey, cacheKey)
+      pipeline.expire(tagSetKey, ttl * DEFAULTS.TAG_SET_TTL_MULTIPLIER)
+    }
+
+    await pipeline.exec()
+    return true
   }
 
   async revalidateTag(tags: string | string[], _durations?: unknown): Promise<void> {
@@ -409,10 +568,12 @@ export class IoRedisCacheHandler {
           // Atomic pipeline: timestamps + deletes + tag cleanup.
           const pipeline = client.pipeline()
 
+          // The unlink above only clears this build's entries; other builds
+          // detect staleness through these markers.
           for (const tag of tagArray) {
-            const tagTimeKey = this.keyPrefix + KEY_PREFIXES.TAG_TIME + tag
+            const tagTimeKey = this.tagTimeKey(tag)
             pipeline.set(tagTimeKey, now.toString())
-            pipeline.expire(tagTimeKey, DEFAULTS.DEFAULT_TTL_SECONDS)
+            pipeline.expire(tagTimeKey, IoRedisCacheHandler.defaultTtlSeconds())
           }
 
           if (uniqueKeys.length > 0) {

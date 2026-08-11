@@ -1,6 +1,6 @@
 {
   "name": "@appelboomhd/nextjs-redis-sentinel-cache-handler",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Next.js cache handler backed by ioredis with Redis Sentinel support.",
   "repository": {
     "type": "git",
