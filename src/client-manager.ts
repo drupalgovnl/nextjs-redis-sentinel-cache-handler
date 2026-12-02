@@ -50,6 +50,8 @@ export class RedisClientManager {
   private readonly masterReadyWaiters = new Set<() => void>()
   private replayTimer: NodeJS.Timeout | null = null
   private replaying = false
+  /** Set when a wait for the master timed out; cleared when it is ready again. */
+  private masterWaitTimedOut = false
   private readonly cacheState: CacheState = {
     redisAvailable: true,
     lastErrorTime: 0,
@@ -130,6 +132,7 @@ export class RedisClientManager {
       return
     }
 
+    this.masterWaitTimedOut = false
     for (const wake of [...this.masterReadyWaiters]) {
       wake()
     }
@@ -183,6 +186,14 @@ export class RedisClientManager {
   }
 
   /**
+   * Whether a wait for the master timed out and the master has not been ready
+   * since. Lets callers skip waiting again during a long outage.
+   */
+  hasMasterWaitTimedOut(): boolean {
+    return this.masterWaitTimedOut
+  }
+
+  /**
    * Resolve with the master once it is ready, or null after timeoutMs.
    * Also covers a master that is replaced while waiting.
    */
@@ -199,7 +210,12 @@ export class RedisClientManager {
         this.masterReadyWaiters.delete(wake)
         resolve(this.getReadyMaster())
       }
-      const timer = setTimeout(wake, timeoutMs)
+      const timer = setTimeout(() => {
+        if (!this.getReadyMaster()) {
+          this.masterWaitTimedOut = true
+        }
+        wake()
+      }, timeoutMs)
       this.masterReadyWaiters.add(wake)
     })
   }
@@ -215,6 +231,14 @@ export class RedisClientManager {
   queueInvalidation(keyPrefix: string, tagTimes: ReadonlyMap<string, number>): void {
     if (this.closed) {
       return
+    }
+
+    // Error level so it shows at the lowest log level: until the master is
+    // back, replicas keep serving pages these revalidations should retire.
+    if (this.pendingInvalidations.size === 0) {
+      Logger.getInstance().error(
+        `[Redis] Could not apply tag revalidations to the master (status: ${this.masterClient?.status ?? 'null'}), queueing them until it is ready`,
+      )
     }
 
     this.mergePending(keyPrefix, tagTimes)
@@ -313,11 +337,16 @@ export class RedisClientManager {
     return this.cacheState
   }
 
-  /** Connection stats for monitoring / health checks. */
-  getStats(): { masterStatus: string; replicaStatus: string } {
+  /**
+   * Connection stats for monitoring / health checks.
+   * pendingRevalidations > 0 means tag revalidations are waiting for the
+   * master; alert on it when it stays above zero.
+   */
+  getStats(): { masterStatus: string; replicaStatus: string; pendingRevalidations: number } {
     return {
       masterStatus: this.masterClient ? this.masterClient.status : 'null',
       replicaStatus: this.replicaClient ? this.replicaClient.status : 'null',
+      pendingRevalidations: this.countPending(),
     }
   }
 

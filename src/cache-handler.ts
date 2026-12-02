@@ -399,7 +399,8 @@ export class IoRedisCacheHandler {
 
   /**
    * Apply a tag revalidation to Redis, waiting up to MASTER_READY_WAIT_MS for
-   * the master.
+   * the master. Only the first call of an outage waits: once a wait timed out,
+   * calls don't wait again until the master has been ready.
    *
    * When the master stays unavailable (or the circuit breaker is open), the
    * revalidation is queued on the client manager and replayed once the master
@@ -411,7 +412,8 @@ export class IoRedisCacheHandler {
   private async revalidateTagsInRedis(tags: string[]): Promise<boolean> {
     const now = Date.now()
     const tagTimes = new Map(tags.map((tag) => [tag, now]))
-    const client = this.shouldUseRedis() ? await this.clientManager.waitForMasterReady(DEFAULTS.MASTER_READY_WAIT_MS) : null
+    const waitMs = this.clientManager.hasMasterWaitTimedOut() ? 0 : DEFAULTS.MASTER_READY_WAIT_MS
+    const client = this.shouldUseRedis() ? await this.clientManager.waitForMasterReady(waitMs) : null
 
     if (client) {
       try {
