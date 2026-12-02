@@ -13,6 +13,7 @@ import { Logger } from './logger'
 import { CacheSerializer } from './serializer'
 import { RedisClientManager } from './client-manager'
 import type { CacheState } from './client-manager'
+import { invalidateTags } from './tag-invalidation'
 
 interface CacheEntry {
   lastModified: number
@@ -141,6 +142,12 @@ export class IoRedisCacheHandler {
     if (this.state.errorCount > 0) {
       this.state.errorCount = 0
     }
+  }
+
+  /** Client statuses for log lines, e.g. "master: reconnecting, replica: ready". */
+  private describeClients(): string {
+    const stats = this.clientManager.getStats()
+    return `master: ${stats.masterStatus}, replica: ${stats.replicaStatus}`
   }
 
   // ---------------------------------------------------------------------------
@@ -365,7 +372,7 @@ export class IoRedisCacheHandler {
           this.recordError('set()', error)
         }
       } else {
-        this.logger.log(`[Cache] No write client available for key="${cacheKey}", using fallback`)
+        this.logger.log(`[Cache] No write client available for key="${cacheKey}" (${this.describeClients()}), using fallback`)
       }
     }
 
@@ -381,64 +388,47 @@ export class IoRedisCacheHandler {
       return
     }
 
-    if (this.shouldUseRedis()) {
-      const client = this.getWriteClient()
-
-      if (client) {
-        try {
-          const now = Date.now()
-
-          // Gather all keys to delete via single pipeline roundtrip.
-          const membersPipeline = client.pipeline()
-          for (const tag of tagArray) {
-            membersPipeline.smembers(this.keyPrefix + KEY_PREFIXES.TAGS + tag)
-          }
-          const membersResults = await membersPipeline.exec()
-
-          const keysToDelete: string[] = []
-          if (membersResults) {
-            for (const [err, keys] of membersResults) {
-              if (!err && keys) {
-                keysToDelete.push(...(keys as string[]))
-              }
-            }
-          }
-
-          const uniqueKeys = [...new Set(keysToDelete)]
-
-          // Atomic pipeline: timestamps + deletes + tag cleanup.
-          const pipeline = client.pipeline()
-
-          for (const tag of tagArray) {
-            const tagTimeKey = this.keyPrefix + KEY_PREFIXES.TAG_TIME + tag
-            pipeline.set(tagTimeKey, now.toString())
-            pipeline.expire(tagTimeKey, DEFAULTS.DEFAULT_TTL_SECONDS)
-          }
-
-          if (uniqueKeys.length > 0) {
-            pipeline.unlink(...uniqueKeys.map((k) => this.keyPrefix + k))
-          }
-
-          for (const tag of tagArray) {
-            pipeline.del(this.keyPrefix + KEY_PREFIXES.TAGS + tag)
-          }
-
-          await pipeline.exec()
-
-          this.logger.log(`[Cache] REVALIDATE tags=[${tagArray.join(', ')}] deleted ${uniqueKeys.length} entries via master`)
-          this.recordSuccess()
-          return
-        } catch (error) {
-          this.recordError('revalidateTag()', error)
-        }
-      } else {
-        this.logger.log('[Cache] No write client available for revalidateTag, using fallback')
-      }
+    if (this.clientManager.isConfigured() && (await this.revalidateTagsInRedis(tagArray))) {
+      return
     }
 
     if (this.fallbackHandler?.revalidateTag) {
       return this.fallbackHandler.revalidateTag(tags, _durations)
     }
+  }
+
+  /**
+   * Apply a tag revalidation to Redis, waiting up to MASTER_READY_WAIT_MS for
+   * the master.
+   *
+   * When the master stays unavailable (or the circuit breaker is open), the
+   * revalidation is queued on the client manager and replayed once the master
+   * is ready again. Dropping it would let replicas keep serving the
+   * invalidated entries until their TTL expires.
+   *
+   * @returns True when Redis was updated, false when the revalidation was queued.
+   */
+  private async revalidateTagsInRedis(tags: string[]): Promise<boolean> {
+    const now = Date.now()
+    const tagTimes = new Map(tags.map((tag) => [tag, now]))
+    const client = this.shouldUseRedis() ? await this.clientManager.waitForMasterReady(DEFAULTS.MASTER_READY_WAIT_MS) : null
+
+    if (client) {
+      try {
+        const deleted = await invalidateTags(client, this.keyPrefix, tagTimes)
+        this.logger.log(`[Cache] REVALIDATE tags=[${tags.join(', ')}] deleted ${deleted} entries via master`)
+        this.recordSuccess()
+        return true
+      } catch (error) {
+        this.recordError('revalidateTag()', error)
+      }
+    }
+
+    this.clientManager.queueInvalidation(this.keyPrefix, tagTimes)
+    this.logger.warn(
+      `[Cache] Master unavailable (${this.describeClients()}), queued REVALIDATE tags=[${tags.join(', ')}] until it is ready`,
+    )
+    return false
   }
 
   resetRequestCache(): void {

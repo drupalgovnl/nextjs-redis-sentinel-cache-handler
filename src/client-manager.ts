@@ -9,6 +9,10 @@
  * after CLIENT_RECREATE_DELAY_MS, so a dead connection never disables Redis
  * for the rest of the process lifetime.
  *
+ * Tag revalidations that could not reach the master are queued here and
+ * replayed as soon as the master is ready again. Otherwise replicas would keep
+ * serving the invalidated entries until their TTL expires.
+ *
  * Uses globalThis to survive hot-reload in development (same pattern as
  * Prisma/Next.js recommendations for singleton database clients).
  */
@@ -18,6 +22,7 @@ import type Redis from 'ioredis'
 import { RedisClientFactory } from './client-factory'
 import { DEFAULTS } from './constants'
 import { Logger } from './logger'
+import { invalidateTags } from './tag-invalidation'
 
 type ClientRole = 'master' | 'replica'
 
@@ -40,6 +45,11 @@ export class RedisClientManager {
   private initializationStarted = false
   private closed = false
   private readonly recreateTimers = new Map<ClientRole, NodeJS.Timeout>()
+  /** Queued revalidations: key prefix → (tag → revalidation timestamp). */
+  private pendingInvalidations = new Map<string, Map<string, number>>()
+  private readonly masterReadyWaiters = new Set<() => void>()
+  private replayTimer: NodeJS.Timeout | null = null
+  private replaying = false
   private readonly cacheState: CacheState = {
     redisAvailable: true,
     lastErrorTime: 0,
@@ -106,9 +116,24 @@ export class RedisClientManager {
 
     if (client) {
       client.once('end', () => this.handleClientEnd(role, client))
+      if (role === 'master') {
+        client.on('ready', () => this.handleMasterReady(client))
+      }
     }
 
     return client
+  }
+
+  /** Wake up revalidations waiting for the master and replay queued ones. */
+  private handleMasterReady(client: Redis): void {
+    if (this.closed || this.masterClient !== client) {
+      return
+    }
+
+    for (const wake of [...this.masterReadyWaiters]) {
+      wake()
+    }
+    void this.replayPendingInvalidations()
   }
 
   /**
@@ -152,6 +177,134 @@ export class RedisClientManager {
     return this.masterClient
   }
 
+  /** Whether Redis is configured and this manager has not been disconnected. */
+  isConfigured(): boolean {
+    return !this.closed && Boolean(process.env.REDIS_SENTINEL_URL || process.env.REDIS_URL)
+  }
+
+  /**
+   * Resolve with the master once it is ready, or null after timeoutMs.
+   * Also covers a master that is replaced while waiting.
+   */
+  waitForMasterReady(timeoutMs: number): Promise<Redis | null> {
+    const ready = this.getReadyMaster()
+
+    if (ready || this.closed || timeoutMs <= 0) {
+      return Promise.resolve(ready)
+    }
+
+    return new Promise((resolve) => {
+      const wake = (): void => {
+        clearTimeout(timer)
+        this.masterReadyWaiters.delete(wake)
+        resolve(this.getReadyMaster())
+      }
+      const timer = setTimeout(wake, timeoutMs)
+      this.masterReadyWaiters.add(wake)
+    })
+  }
+
+  /**
+   * Queue a tag revalidation that could not be applied to the master.
+   * It is replayed as soon as the master is ready; the newest timestamp per
+   * tag wins, so memory is bounded by the number of distinct tags.
+   *
+   * @param keyPrefix - Cache key namespace the tags belong to.
+   * @param tagTimes - Tag → revalidation timestamp (ms since epoch).
+   */
+  queueInvalidation(keyPrefix: string, tagTimes: ReadonlyMap<string, number>): void {
+    if (this.closed) {
+      return
+    }
+
+    this.mergePending(keyPrefix, tagTimes)
+
+    // The master may be ready while the revalidation itself failed: no
+    // "ready" event will follow, so retry on a timer instead.
+    if (this.getReadyMaster()) {
+      this.scheduleReplay()
+    }
+  }
+
+  private getReadyMaster(): Redis | null {
+    if (this.closed || this.masterClient?.status !== 'ready') {
+      return null
+    }
+    return this.masterClient
+  }
+
+  private mergePending(keyPrefix: string, tagTimes: ReadonlyMap<string, number>): void {
+    let pending = this.pendingInvalidations.get(keyPrefix)
+    if (!pending) {
+      pending = new Map()
+      this.pendingInvalidations.set(keyPrefix, pending)
+    }
+
+    for (const [tag, timestamp] of tagTimes) {
+      pending.set(tag, Math.max(pending.get(tag) ?? 0, timestamp))
+    }
+  }
+
+  private countPending(): number {
+    let count = 0
+    for (const tagTimes of this.pendingInvalidations.values()) {
+      count += tagTimes.size
+    }
+    return count
+  }
+
+  private scheduleReplay(): void {
+    if (this.closed || this.replayTimer) {
+      return
+    }
+
+    this.replayTimer = setTimeout(() => {
+      this.replayTimer = null
+      void this.replayPendingInvalidations()
+    }, DEFAULTS.INVALIDATION_RETRY_DELAY_MS)
+    this.replayTimer.unref()
+  }
+
+  /**
+   * Apply all queued revalidations to the master.
+   * On failure the remainder is re-queued. Leftovers are retried on the next
+   * "ready" event, or after INVALIDATION_RETRY_DELAY_MS if the master is ready.
+   */
+  private async replayPendingInvalidations(): Promise<void> {
+    const client = this.getReadyMaster()
+
+    if (!client || this.replaying || this.pendingInvalidations.size === 0) {
+      return
+    }
+
+    this.replaying = true
+    const logger = Logger.getInstance()
+    const batch = this.pendingInvalidations
+    this.pendingInvalidations = new Map()
+
+    try {
+      for (const [keyPrefix, tagTimes] of batch) {
+        const deleted = await invalidateTags(client, keyPrefix, tagTimes)
+        batch.delete(keyPrefix)
+        logger.warn(`[Redis] Applied ${tagTimes.size} queued tag revalidation(s), deleted ${deleted} entries`)
+      }
+    } catch (error) {
+      logger.error(
+        '[Redis] Replaying queued tag revalidations failed, will retry:',
+        error instanceof Error ? error.message : error,
+      )
+      for (const [keyPrefix, tagTimes] of batch) {
+        this.mergePending(keyPrefix, tagTimes)
+      }
+    } finally {
+      this.replaying = false
+      // Covers failures and revalidations queued while this replay was running.
+      if (this.pendingInvalidations.size > 0 && this.getReadyMaster()) {
+        this.scheduleReplay()
+      }
+    }
+  }
+
   getReplicaClient(): Redis | null {
     return this.replicaClient
   }
@@ -176,6 +329,19 @@ export class RedisClientManager {
       clearTimeout(timer)
     }
     this.recreateTimers.clear()
+    if (this.replayTimer) {
+      clearTimeout(this.replayTimer)
+      this.replayTimer = null
+    }
+    for (const wake of [...this.masterReadyWaiters]) {
+      wake()
+    }
+
+    const pendingCount = this.countPending()
+    if (pendingCount > 0) {
+      Logger.getInstance().warn(`[Redis] Dropping ${pendingCount} queued tag revalidation(s) on disconnect`)
+    }
+    this.pendingInvalidations.clear()
 
     const promises: Promise<string>[] = []
 
