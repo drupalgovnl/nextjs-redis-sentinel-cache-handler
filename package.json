@@ -1,6 +1,6 @@
 {
   "name": "@dictu/nextjs-redis-sentinel-cache-handler",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Next.js cache handler backed by ioredis with Redis Sentinel support.",
   "repository": {
     "type": "git",
@@ -37,11 +37,11 @@
     "prepublishOnly": "tsup"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=26"
   },
   "peerDependencies": {
     "ioredis": ">=5.0.0",
-    "next": ">=14.0.0"
+    "next": ">=16.0.0"
   },
   "devDependencies": {
     "@types/node": "^25.6.0",

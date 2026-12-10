@@ -7,6 +7,7 @@
  */
 
 import type Redis from 'ioredis'
+import { createRequire } from 'node:module'
 
 import { DEFAULTS, KEY_PREFIXES } from './constants'
 import { Logger } from './logger'
@@ -14,15 +15,23 @@ import { CacheSerializer } from './serializer'
 import { RedisClientManager } from './client-manager'
 import type { CacheState } from './client-manager'
 
+const require = createRequire(import.meta.url)
+
 interface CacheEntry {
   lastModified: number
   value: unknown
   tags: string[]
 }
 
+/** Next.js 16 cache control for page, route and image entries (seconds). */
+interface CacheControl {
+  revalidate?: number | false
+  expire?: number
+}
+
 interface CacheContext {
   tags?: string[]
-  revalidate?: number
+  cacheControl?: CacheControl
   [key: string]: unknown
 }
 
@@ -176,25 +185,28 @@ export class IoRedisCacheHandler {
   }
 
   /**
-   * Determine TTL in seconds based on revalidate settings.
-   * Defaults to DEFAULT_TTL_SECONDS when no revalidate value is present.
+   * Determine the Redis TTL in seconds from the Next.js 16 cache metadata.
+   *
+   *   FETCH entries  → 2 × data.revalidate, so stale data can be served while revalidating.
+   *   Other entries  → ctx.cacheControl.expire, after which Next.js no longer serves the entry.
+   *
+   * Missing or invalid values use DEFAULT_TTL_SECONDS. That is also the upper bound, so an
+   * entry never outlives the tag revalidation timestamps written after it.
    */
   private calculateTTL(data: CacheData | null, ctx: CacheContext | undefined): number {
-    let revalidate: number | undefined
+    let seconds: number | undefined
 
-    if (data && data.kind === 'FETCH' && typeof data.revalidate === 'number') {
-      revalidate = data.revalidate
+    if (data?.kind === 'FETCH') {
+      seconds = typeof data.revalidate === 'number' ? data.revalidate * 2 : undefined
+    } else {
+      seconds = ctx?.cacheControl?.expire
     }
 
-    if (!revalidate && ctx && typeof ctx.revalidate === 'number') {
-      revalidate = ctx.revalidate
+    if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
+      return DEFAULTS.DEFAULT_TTL_SECONDS
     }
 
-    if (revalidate && Number.isFinite(revalidate) && revalidate > 0) {
-      return Math.floor(revalidate * 2)
-    }
-
-    return DEFAULTS.DEFAULT_TTL_SECONDS
+    return Math.max(1, Math.floor(Math.min(seconds, DEFAULTS.DEFAULT_TTL_SECONDS)))
   }
 
   /** Return true if any tag has been revalidated after `lastModified`. */
