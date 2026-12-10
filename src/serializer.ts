@@ -5,33 +5,44 @@
  *   Buffer  → { $buffer: "<base64>" }
  *   Map     → { $map: { key: value, ... } }
  *
+ * The resulting JSON is gzip-compressed when large enough (see compression.ts).
  * Circular references are detected and throw a TypeError.
  */
 
+import { compressCacheValue, decompressCacheValue, isCompressedCacheValue } from './compression'
 import { Logger } from './logger'
 
 export class CacheSerializer {
   /**
-   * Serialize a cache entry to a JSON string.
-   * Returns the JSON string or null on failure.
+   * Serialize a cache entry to a JSON string, gzip-compressed when large enough.
+   * Returns the string to store or null on failure.
    */
   static serialize(entry: unknown): string | null {
+    let stage = 'JSON serialization'
     try {
-      return JSON.stringify(CacheSerializer.normalize(entry))
+      const json = JSON.stringify(CacheSerializer.normalize(entry))
+      stage = 'gzip compression'
+      const { value, outcome, ...details } = compressCacheValue(json)
+      Logger.getInstance().log(`[Serializer] Serialized entry (gzip: ${outcome})`, details)
+      return value
     } catch (error) {
-      Logger.getInstance().error('[Serializer] Serialization failed:', error)
+      Logger.getInstance().error(`[Serializer] Serialization failed during ${stage}:`, error)
       return null
     }
   }
 
   /**
-   * Deserialize a JSON string back to a cache entry.
+   * Deserialize a stored string (gzip-compressed or plain JSON) back to a cache entry.
    * Restores Buffer and Map types from their wire format.
    * Returns the parsed object or null on failure.
    */
   static deserialize(data: string): unknown {
+    const compressed = isCompressedCacheValue(data)
+    let stage = compressed ? 'gzip decompression' : 'JSON parsing'
     try {
-      return JSON.parse(data, (_key: string, value: unknown) => {
+      const { json, compressedBytes } = compressed ? decompressCacheValue(data) : { json: data, compressedBytes: undefined }
+      stage = 'JSON parsing'
+      const result = JSON.parse(json, (_key: string, value: unknown) => {
         if (value && typeof value === 'object') {
           const obj = value as Record<string, unknown>
 
@@ -52,8 +63,16 @@ export class CacheSerializer {
         }
         return value
       })
+      Logger.getInstance().log(`[Serializer] Deserialized ${compressed ? 'gzip' : 'plain JSON'} entry`, {
+        ...(compressed ? { compressedBytes } : {}),
+        jsonCharacters: json.length,
+      })
+      return result
     } catch (error) {
-      Logger.getInstance().error('[Serializer] Deserialization failed:', error)
+      Logger.getInstance().error(
+        `[Serializer] Deserialization of ${compressed ? 'gzip' : 'plain JSON'} entry failed during ${stage}:`,
+        error,
+      )
       return null
     }
   }

@@ -17,6 +17,8 @@
  *   General:
  *     REDIS_CACHE_PREFIX          - key namespace (default: "cache:").
  *     REDIS_CACHE_DEBUG_LEVEL     - 0=silent, 1=errors, 2=+warnings, 3=+debug.
+ *     REDIS_CACHE_GZIP            - false/0/off/no disables gzip compression (default: enabled).
+ *     REDIS_CACHE_GZIP_THRESHOLD  - minimum JSON size in bytes to gzip (default: 1000; 0=always).
  *     REDIS_ENABLE_AUTOPIPELINING - 0=disabled, 1=enabled
  *
  * Usage:
