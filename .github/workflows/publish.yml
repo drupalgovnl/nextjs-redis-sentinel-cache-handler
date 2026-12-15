@@ -35,6 +35,14 @@ jobs:
         run: npm run build
 
       - name: Publish package
-        run: npm publish --access public --provenance
+        run: |
+          # Prereleases get their own dist-tag so they never become `latest`.
+          TAG=latest
+          case "$(node -p "require('./package.json').version")" in
+            *-alpha*) TAG=alpha ;;
+            *-beta*)  TAG=beta ;;
+            *-rc*)    TAG=rc ;;
+          esac
+          npm publish --access public --provenance --tag "$TAG"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
