@@ -16,6 +16,11 @@
       "types": "./dist/index.d.ts",
       "require": "./dist/index.cjs",
       "import": "./dist/index.js"
+    },
+    "./cache-handlers/remote": {
+      "types": "./dist/cache-handlers/remote.d.ts",
+      "require": "./dist/cache-handlers/remote.cjs",
+      "import": "./dist/cache-handlers/remote.js"
     }
   },
   "main": "./dist/index.cjs",

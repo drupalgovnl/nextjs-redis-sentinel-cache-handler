@@ -2,6 +2,8 @@
 
 Next.js cache handler backed by `ioredis`, with support for Redis Sentinel, direct Redis connections, tag revalidation, replica reads, and a filesystem fallback when Redis is unavailable.
 
+The package root export is the classic Next.js `cacheHandler`. The `cache-handlers/remote` subpath export is for the Next.js 16 `cacheHandlers` API used by `use cache: remote`.
+
 ## Features
 
 - Redis Sentinel support for master/replica setups
@@ -20,13 +22,28 @@ npm install @dictu/nextjs-redis-sentinel-cache-handler ioredis
 
 ## Usage
 
-Configure your Next.js app to use the package as its cache handler:
+Configure your Next.js app to use the package root export as the classic cache handler:
 
 ```js
 // next.config.js
 module.exports = {
   cacheHandler: require.resolve('@dictu/nextjs-redis-sentinel-cache-handler'),
   cacheMaxMemorySize: 0,
+}
+```
+
+For Next.js 16 remote cache handlers, configure both the classic handler and the remote cache handler:
+
+```js
+// next.config.js
+module.exports = {
+  cacheHandler: require.resolve('@dictu/nextjs-redis-sentinel-cache-handler'),
+  cacheMaxMemorySize: 0,
+  cacheHandlers: {
+    remote: require.resolve(
+      '@dictu/nextjs-redis-sentinel-cache-handler/cache-handlers/remote'
+    ),
+  },
 }
 ```
 
@@ -70,7 +87,9 @@ Use either Sentinel mode or direct mode. If neither `REDIS_SENTINEL_URL` nor `RE
 
 ```bash
 npm install
+npm run format:check
 npm run typecheck
+npm test
 npm run build
 ```
 
