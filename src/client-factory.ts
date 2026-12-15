@@ -26,7 +26,7 @@ interface SentinelConfig {
   enableOfflineQueue: boolean
   enableAutoPipelining: boolean
   lazyConnect: boolean
-  retryStrategy: (times: number) => number | null
+  retryStrategy: (times: number) => number
 }
 
 export class RedisClientFactory {
@@ -83,12 +83,7 @@ export class RedisClientFactory {
         connectTimeout: 10000,
         commandTimeout: 5000,
         maxRetriesPerRequest: 3,
-        retryStrategy: (times: number) => {
-          if (times > DEFAULTS.MAX_RETRIES) {
-            return null
-          }
-          return Math.min(times * 100, DEFAULTS.MAX_RETRY_DELAY_MS)
-        },
+        retryStrategy: RedisClientFactory.retryStrategy,
       })
 
       RedisClientFactory.attachEventHandlers(client, `${label} (direct)`)
@@ -150,17 +145,23 @@ export class RedisClientFactory {
       enableOfflineQueue: true,
       enableAutoPipelining: process.env.REDIS_ENABLE_AUTOPIPELINING == '1' || DEFAULTS.ENABLE_AUTOPIPELINING,
       lazyConnect: false,
-      retryStrategy: (times: number) => {
-        const logger = Logger.getInstance()
-        if (times > DEFAULTS.MAX_RETRIES) {
-          logger.log('[Redis] Max retry attempts reached, giving up')
-          return null
-        }
-        const delay = Math.min(times * 100, DEFAULTS.MAX_RETRY_DELAY_MS)
-        logger.log(`[Redis] Retrying connection in ${delay}ms (attempt ${times})`)
-        return delay
-      },
+      retryStrategy: RedisClientFactory.retryStrategy,
     }
+  }
+
+  /**
+   * Reconnect backoff shared by all clients: linear, capped at MAX_RETRY_DELAY_MS.
+   *
+   * Never returns null. Returning null makes ioredis give up and move the client
+   * to the permanent "end" state, so a short outage (or a Sentinel failover that
+   * takes longer than a few hundred ms) would disable Redis until restart.
+   * Callers stay fast during outages because the cache handler only uses
+   * clients in the "ready" state and falls back to the filesystem otherwise.
+   */
+  static retryStrategy(times: number): number {
+    const delay = Math.min(times * 100, DEFAULTS.MAX_RETRY_DELAY_MS)
+    Logger.getInstance().log(`[Redis] Retrying connection in ${delay}ms (attempt ${times})`)
+    return delay
   }
 
   /**
