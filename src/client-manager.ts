@@ -23,8 +23,15 @@ import { RedisClientFactory } from './client-factory'
 import { DEFAULTS } from './constants'
 import { Logger } from './logger'
 import { invalidateTags } from './tag-invalidation'
+import type { TagKeyspace } from './tag-invalidation'
 
 type ClientRole = 'master' | 'replica'
+
+/** Revalidations queued for one keyspace: tag → revalidation timestamp. */
+interface PendingInvalidation {
+  keyspace: TagKeyspace
+  tagTimes: Map<string, number>
+}
 
 export interface CacheState {
   redisAvailable: boolean
@@ -45,8 +52,8 @@ export class RedisClientManager {
   private initializationStarted = false
   private closed = false
   private readonly recreateTimers = new Map<ClientRole, NodeJS.Timeout>()
-  /** Queued revalidations: key prefix → (tag → revalidation timestamp). */
-  private pendingInvalidations = new Map<string, Map<string, number>>()
+  /** Queued revalidations, keyed by the keyspace's keyPrefix. */
+  private pendingInvalidations = new Map<string, PendingInvalidation>()
   private readonly masterReadyWaiters = new Set<() => void>()
   private replayTimer: NodeJS.Timeout | null = null
   private replaying = false
@@ -225,10 +232,10 @@ export class RedisClientManager {
    * It is replayed as soon as the master is ready; the newest timestamp per
    * tag wins, so memory is bounded by the number of distinct tags.
    *
-   * @param keyPrefix - Cache key namespace the tags belong to.
+   * @param keyspace - Prefixes and TTL of the handler's tag data.
    * @param tagTimes - Tag → revalidation timestamp (ms since epoch).
    */
-  queueInvalidation(keyPrefix: string, tagTimes: ReadonlyMap<string, number>): void {
+  queueInvalidation(keyspace: TagKeyspace, tagTimes: ReadonlyMap<string, number>): void {
     if (this.closed) {
       return
     }
@@ -241,7 +248,7 @@ export class RedisClientManager {
       )
     }
 
-    this.mergePending(keyPrefix, tagTimes)
+    this.mergePending(keyspace, tagTimes)
 
     // The master may be ready while the revalidation itself failed: no
     // "ready" event will follow, so retry on a timer instead.
@@ -257,22 +264,22 @@ export class RedisClientManager {
     return this.masterClient
   }
 
-  private mergePending(keyPrefix: string, tagTimes: ReadonlyMap<string, number>): void {
-    let pending = this.pendingInvalidations.get(keyPrefix)
+  private mergePending(keyspace: TagKeyspace, tagTimes: ReadonlyMap<string, number>): void {
+    let pending = this.pendingInvalidations.get(keyspace.keyPrefix)
     if (!pending) {
-      pending = new Map()
-      this.pendingInvalidations.set(keyPrefix, pending)
+      pending = { keyspace, tagTimes: new Map() }
+      this.pendingInvalidations.set(keyspace.keyPrefix, pending)
     }
 
     for (const [tag, timestamp] of tagTimes) {
-      pending.set(tag, Math.max(pending.get(tag) ?? 0, timestamp))
+      pending.tagTimes.set(tag, Math.max(pending.tagTimes.get(tag) ?? 0, timestamp))
     }
   }
 
   private countPending(): number {
     let count = 0
-    for (const tagTimes of this.pendingInvalidations.values()) {
-      count += tagTimes.size
+    for (const pending of this.pendingInvalidations.values()) {
+      count += pending.tagTimes.size
     }
     return count
   }
@@ -307,8 +314,8 @@ export class RedisClientManager {
     this.pendingInvalidations = new Map()
 
     try {
-      for (const [keyPrefix, tagTimes] of batch) {
-        const deleted = await invalidateTags(client, keyPrefix, tagTimes)
+      for (const [keyPrefix, { keyspace, tagTimes }] of batch) {
+        const deleted = await invalidateTags(client, keyspace, tagTimes)
         batch.delete(keyPrefix)
         logger.warn(`[Redis] Applied ${tagTimes.size} queued tag revalidation(s), deleted ${deleted} entries`)
       }
@@ -317,8 +324,8 @@ export class RedisClientManager {
         '[Redis] Replaying queued tag revalidations failed, will retry:',
         error instanceof Error ? error.message : error,
       )
-      for (const [keyPrefix, tagTimes] of batch) {
-        this.mergePending(keyPrefix, tagTimes)
+      for (const { keyspace, tagTimes } of batch.values()) {
+        this.mergePending(keyspace, tagTimes)
       }
     } finally {
       this.replaying = false

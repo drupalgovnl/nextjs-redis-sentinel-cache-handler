@@ -20,10 +20,22 @@ export const DEFAULTS = {
   TAG_SET_TTL_MULTIPLIER: 2,
   CLIENT_READY_TIMEOUT_MS: 10000,
   ENABLE_AUTOPIPELINING: false,
+  FS_FALLBACK_ON_MISS: true,
+  /** Written by `next build` at the root of the dist dir. */
+  BUILD_ID_FILE: 'BUILD_ID',
 } as const
 
 /** Redis key namespace prefixes. */
 export const KEY_PREFIXES = {
   TAGS: 'tags:',
   TAG_TIME: 'tagtime:',
+  /**
+   * Marks the build-scoped segment of a key: `<envPrefix>b:<buildId>:<cacheKey>`.
+   *
+   * Every `next build` produces a new BUILD_ID, and prerendered HTML hardcodes
+   * `/_next/static/<BUILD_ID>/...` script tags. Without this segment a new
+   * deployment reads HTML written by the previous one and serves script tags
+   * pointing at a static directory that no longer exists on disk.
+   */
+  BUILD: 'b:',
 } as const

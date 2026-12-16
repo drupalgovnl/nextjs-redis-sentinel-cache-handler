@@ -8,9 +8,25 @@
 
 import type Redis from 'ioredis'
 
-import { DEFAULTS, KEY_PREFIXES } from './constants'
+import { KEY_PREFIXES } from './constants'
 
 type PipelineResults = [error: Error | null, result: unknown][] | null
+
+/**
+ * Where a cache handler keeps its tag data.
+ *
+ * Entries and tag sets are build-scoped; tag revalidation times are not, so a
+ * revalidation on one build also reaches pods on the other build during a
+ * rolling deploy.
+ */
+export interface TagKeyspace {
+  /** Prefix of cache entries and tag sets, e.g. "cache:b:<buildId>:". */
+  keyPrefix: string
+  /** Prefix of tag revalidation times, shared by all builds, e.g. "cache:". */
+  tagTimePrefix: string
+  /** TTL of tag revalidation times, in seconds. */
+  tagTimeTtlSeconds: number
+}
 
 /**
  * Throw the first command error in a pipeline result.
@@ -39,12 +55,17 @@ function assertPipelineSucceeded(results: PipelineResults): asserts results is [
  * the tag sets themselves.
  *
  * @param client - A ready master client.
- * @param keyPrefix - Cache key namespace, e.g. "cache:".
+ * @param keyspace - Prefixes and TTL of the handler's tag data.
  * @param tagTimes - Tag → revalidation timestamp (ms since epoch).
  * @returns The number of distinct cache entries deleted.
  * @throws When any Redis command fails; nothing should be assumed applied.
  */
-export async function invalidateTags(client: Redis, keyPrefix: string, tagTimes: ReadonlyMap<string, number>): Promise<number> {
+export async function invalidateTags(
+  client: Redis,
+  keyspace: TagKeyspace,
+  tagTimes: ReadonlyMap<string, number>,
+): Promise<number> {
+  const { keyPrefix, tagTimePrefix, tagTimeTtlSeconds } = keyspace
   const tags = [...tagTimes.keys()]
 
   if (tags.length === 0) {
@@ -65,9 +86,9 @@ export async function invalidateTags(client: Redis, keyPrefix: string, tagTimes:
   const pipeline = client.pipeline()
 
   for (const [tag, timestamp] of tagTimes) {
-    const tagTimeKey = keyPrefix + KEY_PREFIXES.TAG_TIME + tag
+    const tagTimeKey = tagTimePrefix + KEY_PREFIXES.TAG_TIME + tag
     pipeline.set(tagTimeKey, timestamp.toString())
-    pipeline.expire(tagTimeKey, DEFAULTS.DEFAULT_TTL_SECONDS)
+    pipeline.expire(tagTimeKey, tagTimeTtlSeconds)
   }
 
   if (uniqueKeys.length > 0) {
