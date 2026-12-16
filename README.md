@@ -96,7 +96,7 @@ Superseded namespaces are not actively deleted; they expire via `REDIS_CACHE_TTL
 
 ### Filesystem fallback on miss
 
-A build-scoped namespace starts empty on every deployment, and Next.js has no filesystem fallback of its own once a custom `cacheHandler` is configured. On a Redis miss the handler therefore reads the running build's prerendered output from disk, serves it, and back-fills Redis — preserving the original `lastModified` so the ISR clock is not reset. Entries whose tags have since been revalidated are skipped, so a revalidation cannot be undone by build-time output. Disable with `REDIS_CACHE_FS_FALLBACK_ON_MISS=0`.
+A build-scoped namespace starts empty on every deployment, and Next.js has no filesystem fallback of its own once a custom `cacheHandler` is configured. On a Redis miss the handler therefore reads the running build's prerendered output from disk, serves it, and back-fills Redis — preserving the original `lastModified` so the ISR clock is not reset. Entries whose tags have since been revalidated are skipped, so a revalidation cannot be undone by build-time output. Tag revalidation markers expire after `REDIS_CACHE_TTL_SECONDS`, so entries older than that (by file modification time, normally the build time) are skipped as well and rendered instead. Disable with `REDIS_CACHE_FS_FALLBACK_ON_MISS=0`.
 
 ## Development
 

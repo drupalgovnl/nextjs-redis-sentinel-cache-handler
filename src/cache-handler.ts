@@ -446,6 +446,15 @@ export class IoRedisCacheHandler {
     const lastModified = typeof entry.lastModified === 'number' ? entry.lastModified : Date.now()
     const tags = this.extractTags(entry.value as CacheData, ctx)
 
+    // The check below relies on tag revalidation markers, which expire after
+    // defaultTtlSeconds(). Next.js reports the file's mtime (the build time) as
+    // lastModified, so for an entry older than that TTL a revalidation may have
+    // happened and its marker expired since: render instead.
+    if (tags.length > 0 && Date.now() - lastModified > IoRedisCacheHandler.defaultTtlSeconds() * 1000) {
+      this.logger.log(`[Cache] GET key="${cacheKey}" - FILESYSTEM TOO OLD (older than the tag revalidation TTL)`)
+      return null
+    }
+
     // A tag revalidation unlinks the Redis entry but cannot touch the on-disk
     // build output. Without this check the next miss would resurrect the
     // build-time HTML that the revalidation was meant to retire.
