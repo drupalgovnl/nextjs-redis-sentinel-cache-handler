@@ -15,9 +15,13 @@
  *     REDIS_PASSWORD              - optional.
  *
  *   General:
+ *     REDIS_DB                    - database index (default: 0). A db in REDIS_URL wins over it.
  *     REDIS_CACHE_PREFIX          - key namespace (default: "cache:").
  *     REDIS_CACHE_DEBUG_LEVEL     - 0=silent, 1=errors, 2=+warnings, 3=+debug.
  *     REDIS_ENABLE_AUTOPIPELINING - 0=disabled, 1=enabled
+ *     REDIS_CACHE_BUILD_ID        - override the build ID used to scope keys (default: .next/BUILD_ID).
+ *     REDIS_CACHE_FS_FALLBACK_ON_MISS - 0=disabled (default: enabled).
+ *     REDIS_CACHE_TTL_SECONDS     - baseline entry TTL (default: 14 days).
  *
  * Usage:
  *   // next.config.js
